@@ -158,7 +158,7 @@ export function resolveSyncedCurrentInvoice(
     return prev;
   }
 
-  // If the user explicitly opened a specific historical invoice from "Base", keep showing that one (refreshed)
+  // Conserver la facture historique explicitement ouverte depuis l'onglet Base
   if (params.pinnedInvoiceId && /^\d+$/.test(params.pinnedInvoiceId)) {
     const pinned = safeRemote.find((inv) => inv.id === params.pinnedInvoiceId);
     if (pinned) {
@@ -170,12 +170,12 @@ export function resolveSyncedCurrentInvoice(
     return safeRemote[0] ?? createEmptyInvoice(safeRemote, safeCompany);
   }
 
-  // Respect an actively started blank draft before auto-save fires
+  // Respecter un nouveau brouillon en cours avant le premier enregistrement
   if (params.userStartedNewDraft && prev) {
     return prev;
   }
 
-  // Default shared behavior: keep all unpinned devices aligned on the most recently updated shared invoice
+  // Par défaut, aligner tous les appareils non épinglés sur la dernière facture partagée
   if (safeRemote.length > 0) {
     const latest = safeRemote[0];
     if (prev && JSON.stringify(latest) === JSON.stringify(prev)) {

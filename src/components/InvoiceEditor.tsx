@@ -75,7 +75,7 @@ export function InvoiceEditor({
 
   return (
     <div className="space-y-4">
-      {/* Mobile-only Saisie / Aperçu A4 switcher */}
+      {/* Sélecteur mobile Saisie / Aperçu A4 */}
       <div className="no-print xl:hidden flex items-center justify-between gap-2 bg-white border border-zinc-200 rounded-xl p-1.5">
         <div
           role="tablist"

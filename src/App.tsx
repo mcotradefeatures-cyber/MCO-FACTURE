@@ -106,7 +106,7 @@ function BillingAppShell() {
   const pendingQuickActionRef = useRef<'print' | 'pdf' | null>(null);
   const toastIdRef = useRef(1);
 
-  // Refs for race-free serialized auto-save
+  // Références pour éviter les conflits d'enregistrement automatique
   const currentInvoiceRef = useRef(currentInvoice);
   currentInvoiceRef.current = currentInvoice;
   const invoicesRef = useRef(invoices);
@@ -189,7 +189,7 @@ function BillingAppShell() {
             )
           : [savedRecord, ...withoutTempLocal];
 
-        // Put saved invoice first so local ordering matches DB (updatedAt DESC)
+        // Placer la facture enregistrée en tête de liste (updatedAt DESC)
         const nextList = [
           savedRecord,
           ...updatedList.filter((inv) => inv.id !== savedRecord.id),
@@ -233,7 +233,7 @@ function BillingAppShell() {
           schemaMissingRef.current = true;
           setSchemaMissing(true);
         }
-        // Fallback local save if server/database is temporarily unreachable
+        // Sauvegarde locale de secours si la base est momentanément inaccessible
         const nowIso = new Date().toISOString();
         const localId =
           snapshot.id ||
@@ -413,7 +413,7 @@ function BillingAppShell() {
         let remoteCompany = rawRemoteCompany;
         let remoteInvoices = normalizeInvoiceList(rawRemoteInvoices);
 
-        // Seed fresh database from local settings only if server has no record yet
+        // Initialiser la base si les paramètres entreprise locaux ont été personnalisés
         if (!remoteCompany && isInitialLoad && !companyDirtyRef.current) {
           const localCompany = companyRef.current;
           const isCustomized =
@@ -423,12 +423,12 @@ function BillingAppShell() {
             try {
               remoteCompany = await saveCompanySettingsApi(localCompany, token);
             } catch {
-              // Ignore seed failure; will retry on next save
+              // Nouvelle tentative au prochain enregistrement
             }
           }
         }
 
-        // Push any offline-created local_* invoices up to PostgreSQL on reconnect
+        // Synchroniser les factures créées hors ligne vers Supabase
         if (isInitialLoad) {
           const offlineInvoices = (
             Array.isArray(invoicesRef.current) ? invoicesRef.current : []
@@ -449,7 +449,7 @@ function BillingAppShell() {
                   await createInvoiceApi(localInv, token);
                   uploadedAny = true;
                 } catch {
-                  // Ignore single upload failure
+                  // Conserver en local si cet envoi échoue
                 }
               }
             }
@@ -529,7 +529,7 @@ function BillingAppShell() {
     [user, getFreshToken]
   );
 
-  // Initial shared dataset load, flush on hide/close, & cross-device synchronization
+  // Chargement initial, sauvegarde à la fermeture et synchronisation multi-appareils
   useEffect(() => {
     void loadSharedData(true);
 
@@ -581,7 +581,7 @@ function BillingAppShell() {
     };
   }, [loadSharedData, persistInvoiceNow, persistCompanyNow]);
 
-  // Cleanup debounce timers on unmount
+  // Nettoyage des timers au démontage
   useEffect(() => {
     return () => {
       if (invoiceTimerRef.current) clearTimeout(invoiceTimerRef.current);
@@ -970,7 +970,7 @@ function BillingAppShell() {
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-100 text-zinc-900">
-      {/* Top Bar Contract : 3 zones strictes (Marque — Navigation — Action principale) */}
+      {/* En-tête principal */}
       <header className="no-print sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-zinc-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
           <button
