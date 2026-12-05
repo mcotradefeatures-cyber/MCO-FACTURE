@@ -12,10 +12,12 @@ import {
   type CompanySettingsPayload,
   createSharedInvoice,
   deleteSharedInvoice,
+  DuplicateInvoiceError,
   getSharedCompanySettings,
   type InvoiceItemPayload,
   type InvoicePayload,
   listAllSharedInvoices,
+  normalizeInvoiceNumberKey,
   updateSharedInvoice,
   upsertSharedCompanySettings,
 } from './src/db/invoices.ts';
@@ -171,7 +173,7 @@ async function startServer() {
         .status(error.statusCode)
         .json({ error: error.message, code: 'DB_NOT_CONFIGURED' });
     }
-    if (error instanceof DatabaseSchemaError) {
+    if (error instanceof DatabaseSchemaError || error instanceof DuplicateInvoiceError) {
       return res
         .status(error.statusCode)
         .json({ error: error.message, code: error.code });
@@ -276,8 +278,16 @@ async function startServer() {
     }
 
     try {
-      const createdInvoices = [];
+      const dedupedByNumber = new Map<string, InvoicePayload>();
       for (const payload of payloads) {
+        const key = normalizeInvoiceNumberKey(payload.number);
+        if (key) {
+          dedupedByNumber.set(key, payload);
+        }
+      }
+
+      const createdInvoices = [];
+      for (const payload of dedupedByNumber.values()) {
         const created = await createSharedInvoice(req.dbUserId, payload);
         createdInvoices.push(created);
       }

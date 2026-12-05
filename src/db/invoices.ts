@@ -3,6 +3,7 @@ import {
   ensureSchemaReady,
   resolveSupabaseBackend,
   rethrowSupabaseError,
+  type SupabaseBackendMode,
 } from './index.ts';
 import { companySettings, invoiceItems, invoices } from './schema.ts';
 import {
@@ -54,6 +55,62 @@ export interface InvoicePayload {
   tax: number;
   notes: string;
   items: InvoiceItemPayload[];
+}
+
+export class DuplicateInvoiceError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'DUPLICATE_NUMBER';
+  constructor(invoiceNumber: string) {
+    super(`Une facture avec le numéro « ${invoiceNumber} » existe déjà.`);
+    this.name = 'DuplicateInvoiceError';
+  }
+}
+
+export function normalizeInvoiceNumberKey(invoiceNumber: string): string {
+  return (invoiceNumber || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+async function findExistingInvoiceIdByNumber(
+  backend: SupabaseBackendMode,
+  invoiceNumber: string,
+  excludeInvoiceId?: number
+): Promise<number | null> {
+  const targetKey = normalizeInvoiceNumberKey(invoiceNumber);
+  if (!targetKey) return null;
+
+  if (backend.kind === 'supabase-rest') {
+    const { data, error } = await backend.client
+      .from('invoices')
+      .select('id, number')
+      .order('updated_at', { ascending: false })
+      .order('id', { ascending: false });
+
+    if (error) throw error;
+    for (const row of (data ?? []) as Array<{ id: number; number: string }>) {
+      if (excludeInvoiceId !== undefined && row.id === excludeInvoiceId) {
+        continue;
+      }
+      if (normalizeInvoiceNumberKey(row.number) === targetKey) {
+        return row.id;
+      }
+    }
+    return null;
+  }
+
+  const rows = await backend.db
+    .select({ id: invoices.id, number: invoices.number })
+    .from(invoices)
+    .orderBy(desc(invoices.updatedAt), desc(invoices.id));
+
+  for (const row of rows) {
+    if (excludeInvoiceId !== undefined && row.id === excludeInvoiceId) {
+      continue;
+    }
+    if (normalizeInvoiceNumberKey(row.number) === targetKey) {
+      return row.id;
+    }
+  }
+  return null;
 }
 
 export async function getSharedCompanySettings() {
@@ -294,6 +351,29 @@ export async function createSharedInvoice(
 ) {
   try {
     const backend = resolveSupabaseBackend();
+
+    if (backend.kind === 'supabase-rest') {
+      try {
+        await ensureSchemaReady();
+      } catch {
+        // Ignore optional DDL if using REST-only credentials
+      }
+    } else {
+      await ensureSchemaReady();
+    }
+
+    // Éviter les doublons : si ce numéro existe déjà en base, mettre à jour la facture existante
+    const existingId = await findExistingInvoiceIdByNumber(
+      backend,
+      payload.number
+    );
+    if (existingId !== null) {
+      const updated = await updateSharedInvoice(existingId, payload);
+      if (updated) {
+        return updated;
+      }
+    }
+
     const ownerId = actorUserId ?? (await getSharedWorkspaceUserId());
     const cleanItems = payload.items.length
       ? payload.items
@@ -418,6 +498,15 @@ export async function updateSharedInvoice(
         // Ignore optional DDL if using REST-only credentials
       }
 
+      const conflictingId = await findExistingInvoiceIdByNumber(
+        backend,
+        payload.number,
+        invoiceId
+      );
+      if (conflictingId !== null) {
+        throw new DuplicateInvoiceError(payload.number);
+      }
+
       const updateRow = mapInvoicePayloadToSupabaseRow(undefined, payload, {
         updatedAt: new Date().toISOString(),
       });
@@ -456,6 +545,15 @@ export async function updateSharedInvoice(
     }
 
     await ensureSchemaReady();
+    const conflictingId = await findExistingInvoiceIdByNumber(
+      backend,
+      payload.number,
+      invoiceId
+    );
+    if (conflictingId !== null) {
+      throw new DuplicateInvoiceError(payload.number);
+    }
+
     return await backend.db.transaction(async (tx) => {
       const now = new Date();
       const [updated] = await tx

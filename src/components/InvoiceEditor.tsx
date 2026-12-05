@@ -21,7 +21,6 @@ interface InvoiceEditorProps {
   invoice: InvoiceRecord;
   company: CompanySettings;
   savedClients: SavedClient[];
-  isEditingExisting: boolean;
   isExportingPdf: boolean;
   mobilePane?: 'form' | 'preview';
   onChangeMobilePane?: (pane: 'form' | 'preview') => void;
@@ -39,7 +38,6 @@ interface InvoiceEditorProps {
   ) => void;
   onSelectSavedClient: (clientKey: string) => void;
   onNewInvoice: () => void;
-  onDuplicateAsNew: () => void;
   onOpenCompanySettings: () => void;
   onPrint: () => void;
   onExportPdf: () => void;
@@ -49,7 +47,6 @@ export function InvoiceEditor({
   invoice,
   company,
   savedClients,
-  isEditingExisting,
   isExportingPdf,
   mobilePane: controlledMobilePane,
   onChangeMobilePane,
@@ -60,7 +57,6 @@ export function InvoiceEditor({
   onUpdateItem,
   onSelectSavedClient,
   onNewInvoice,
-  onDuplicateAsNew,
   onOpenCompanySettings,
   onPrint,
   onExportPdf,
@@ -155,32 +151,6 @@ export function InvoiceEditor({
               <span>Modifier</span>
             </button>
           </div>
-
-          {/* Bannière mode réédition */}
-          {isEditingExisting && (
-            <div className="bg-zinc-900 text-white px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs sm:text-sm">
-                <span>Réédition : </span>
-                <strong className="font-mono-num">{invoice.number}</strong>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onDuplicateAsNew}
-                  className="px-3 py-1.5 min-h-[36px] rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium transition-colors whitespace-nowrap"
-                >
-                  Dupliquer
-                </button>
-                <button
-                  type="button"
-                  onClick={onNewInvoice}
-                  className="px-3 py-1.5 min-h-[36px] rounded-lg bg-white text-zinc-900 hover:bg-zinc-100 text-xs font-medium transition-colors whitespace-nowrap"
-                >
-                  Nouvelle
-                </button>
-              </div>
-            </div>
-          )}
 
           {/* 1. Détails de la facture */}
           <section className="bg-white rounded-xl border border-zinc-200 p-4 sm:p-5 space-y-4">

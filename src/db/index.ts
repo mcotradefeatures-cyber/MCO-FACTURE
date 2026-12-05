@@ -247,7 +247,13 @@ export function rethrowSupabaseError(
   context: string,
   fallback: string
 ): never {
-  if (err instanceof DatabaseConfigError || err instanceof DatabaseSchemaError) {
+  if (
+    err instanceof DatabaseConfigError ||
+    err instanceof DatabaseSchemaError ||
+    (err instanceof Error &&
+      'statusCode' in err &&
+      typeof (err as { statusCode?: unknown }).statusCode === 'number')
+  ) {
     throw err;
   }
   if (isMissingTableError(err)) {

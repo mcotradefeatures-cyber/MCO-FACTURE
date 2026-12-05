@@ -26,9 +26,11 @@ import {
 } from './types/invoice';
 import {
   createEmptyInvoice,
+  deduplicateInvoicesByNumber,
   extractSavedClients,
-  generateNextInvoiceNumber,
+  findInvoiceByNumber,
   getTodayISO,
+  normalizeInvoiceNumber,
   validateInvoiceForSave,
 } from './utils/invoice';
 import {
@@ -115,8 +117,8 @@ function BillingAppShell() {
   companyRef.current = company;
 
   const invoiceDirtyRef = useRef(false);
-  const invoiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const invoiceSaveInFlightRef = useRef(false);
+  const invoiceSavePromiseRef = useRef<Promise<boolean> | null>(null);
   const invoicePendingResaveRef = useRef(false);
   const userStartedNewDraftRef = useRef(false);
   const pinnedInvoiceIdRef = useRef<string | null>(null);
@@ -141,159 +143,164 @@ function BillingAppShell() {
   );
 
   const persistInvoiceNow = useCallback(
-    async (explicitToast = false, keepalive = false) => {
-      if (invoiceTimerRef.current) {
-        clearTimeout(invoiceTimerRef.current);
-        invoiceTimerRef.current = null;
-      }
-
+    async (explicitToast = false, keepalive = false): Promise<boolean> => {
       const snapshot = currentInvoiceRef.current;
       const validationErr = validateInvoiceForSave(snapshot);
       if (validationErr) {
         if (explicitToast) showToast(validationErr, 'error');
-        return;
+        return false;
       }
 
-      if (invoiceSaveInFlightRef.current) {
+      if (invoiceSaveInFlightRef.current && invoiceSavePromiseRef.current) {
         invoicePendingResaveRef.current = true;
-        return;
+        return invoiceSavePromiseRef.current;
       }
 
       invoiceSaveInFlightRef.current = true;
       setAutoSaveState('saving');
       if (explicitToast) setIsSaving(true);
 
-      try {
-        const token = user ? await getFreshToken() : null;
-        const isExistingDbRecord = Boolean(
-          snapshot.id && /^\d+$/.test(snapshot.id)
-        );
-
-        const savedRecord = isExistingDbRecord
-          ? await updateInvoiceApi(snapshot.id!, snapshot, token, keepalive)
-          : await createInvoiceApi(snapshot, token, keepalive);
-
-        const baseList = Array.isArray(invoicesRef.current)
-          ? invoicesRef.current
-          : [];
-        const withoutTempLocal =
-          snapshot.id && snapshot.id.startsWith('local_')
-            ? baseList.filter((inv) => inv.id !== snapshot.id)
-            : baseList;
-        const exists = withoutTempLocal.some(
-          (inv) => inv.id === savedRecord.id
-        );
-        const updatedList = exists
-          ? withoutTempLocal.map((inv) =>
-              inv.id === savedRecord.id ? savedRecord : inv
-            )
-          : [savedRecord, ...withoutTempLocal];
-
-        // Placer la facture enregistrée en tête de liste (updatedAt DESC)
-        const nextList = [
-          savedRecord,
-          ...updatedList.filter((inv) => inv.id !== savedRecord.id),
-        ];
-
-        invoicesRef.current = nextList;
-        saveLocalInvoices(nextList);
-        setInvoices(nextList);
-
-        userStartedNewDraftRef.current = false;
-        pinnedInvoiceIdRef.current = null;
-        setCurrentInvoice((prev) => ({
-          ...prev,
-          id: savedRecord.id,
-          createdAt: savedRecord.createdAt,
-          updatedAt: savedRecord.updatedAt,
-        }));
-        currentInvoiceRef.current = {
-          ...currentInvoiceRef.current,
-          id: savedRecord.id,
-          createdAt: savedRecord.createdAt,
-          updatedAt: savedRecord.updatedAt,
-        };
-
-        if (!invoicePendingResaveRef.current) {
-          invoiceDirtyRef.current = false;
-        }
-        syncFailureCountRef.current = 0;
-        schemaMissingRef.current = false;
-        setSchemaMissing(false);
-        setAutoSaveState('saved');
-        if (explicitToast) {
-          showToast(
-            isExistingDbRecord
-              ? `Facture ${savedRecord.number} mise à jour.`
-              : `Facture ${savedRecord.number} enregistrée.`
+      const runPromise = (async (): Promise<boolean> => {
+        let didSave = false;
+        try {
+          const token = user ? await getFreshToken() : null;
+          const baseList = Array.isArray(invoicesRef.current)
+            ? invoicesRef.current
+            : [];
+          const hasNumericId = Boolean(
+            snapshot.id && /^\d+$/.test(snapshot.id)
           );
-        }
-      } catch (err) {
-        if (err instanceof ApiHttpError && err.code === 'SCHEMA_MISSING') {
-          schemaMissingRef.current = true;
-          setSchemaMissing(true);
-        }
-        // Sauvegarde locale de secours si la base est momentanément inaccessible
-        const nowIso = new Date().toISOString();
-        const localId =
-          snapshot.id ||
-          `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        const localRecord: InvoiceRecord = {
-          ...snapshot,
-          id: localId,
-          createdAt: snapshot.createdAt || nowIso,
-          updatedAt: nowIso,
-        };
+          const matchingByNumber = !hasNumericId
+            ? findInvoiceByNumber(baseList, snapshot.number)
+            : undefined;
+          const targetDbId = hasNumericId
+            ? snapshot.id!
+            : matchingByNumber?.id && /^\d+$/.test(matchingByNumber.id)
+              ? matchingByNumber.id
+              : null;
 
-        const baseList = Array.isArray(invoicesRef.current)
-          ? invoicesRef.current
-          : [];
-        const exists = baseList.some((inv) => inv.id === localId);
-        const nextList = exists
-          ? baseList.map((inv) => (inv.id === localId ? localRecord : inv))
-          : [localRecord, ...baseList];
-        invoicesRef.current = nextList;
-        saveLocalInvoices(nextList);
-        setInvoices(nextList);
+          const savedRecord = targetDbId
+            ? await updateInvoiceApi(targetDbId, snapshot, token, keepalive)
+            : await createInvoiceApi(snapshot, token, keepalive);
 
-        currentInvoiceRef.current = {
-          ...currentInvoiceRef.current,
-          id: localId,
-        };
-        setCurrentInvoice((prev) => ({ ...prev, id: localId }));
-        setAutoSaveState('local');
+          const withoutTempLocal =
+            snapshot.id && snapshot.id.startsWith('local_')
+              ? baseList.filter((inv) => inv.id !== snapshot.id)
+              : baseList;
 
-        if (explicitToast) {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : 'Enregistrement local effectué.';
-          showToast(msg, 'error');
+          // Placer la facture enregistrée en tête de liste sans doublon
+          const nextList = deduplicateInvoicesByNumber([
+            savedRecord,
+            ...withoutTempLocal.filter((inv) => inv.id !== savedRecord.id),
+          ]);
+
+          invoicesRef.current = nextList;
+          saveLocalInvoices(nextList);
+          setInvoices(nextList);
+
+          userStartedNewDraftRef.current = false;
+          pinnedInvoiceIdRef.current = null;
+          setCurrentInvoice((prev) => ({
+            ...prev,
+            id: savedRecord.id,
+            createdAt: savedRecord.createdAt,
+            updatedAt: savedRecord.updatedAt,
+          }));
+          currentInvoiceRef.current = {
+            ...currentInvoiceRef.current,
+            id: savedRecord.id,
+            createdAt: savedRecord.createdAt,
+            updatedAt: savedRecord.updatedAt,
+          };
+
+          if (!invoicePendingResaveRef.current) {
+            invoiceDirtyRef.current = false;
+          }
+          syncFailureCountRef.current = 0;
+          schemaMissingRef.current = false;
+          setSchemaMissing(false);
+          setAutoSaveState('saved');
+          didSave = true;
+
+          if (explicitToast) {
+            showToast(
+              targetDbId
+                ? `Facture ${savedRecord.number} mise à jour.`
+                : `Facture ${savedRecord.number} enregistrée.`
+            );
+          }
+        } catch (err) {
+          if (err instanceof ApiHttpError && err.code === 'SCHEMA_MISSING') {
+            schemaMissingRef.current = true;
+            setSchemaMissing(true);
+          }
+
+          if (err instanceof ApiHttpError && err.status === 409) {
+            setAutoSaveState('pending');
+            showToast(err.message, 'error');
+            return false;
+          }
+
+          // Sauvegarde locale de secours si la base est momentanément inaccessible
+          const nowIso = new Date().toISOString();
+          const localId =
+            snapshot.id ||
+            `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const localRecord: InvoiceRecord = {
+            ...snapshot,
+            id: localId,
+            createdAt: snapshot.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+
+          const baseList = Array.isArray(invoicesRef.current)
+            ? invoicesRef.current
+            : [];
+          const nextList = deduplicateInvoicesByNumber([
+            localRecord,
+            ...baseList.filter((inv) => inv.id !== localId),
+          ]);
+          invoicesRef.current = nextList;
+          saveLocalInvoices(nextList);
+          setInvoices(nextList);
+
+          currentInvoiceRef.current = {
+            ...currentInvoiceRef.current,
+            id: localId,
+          };
+          setCurrentInvoice((prev) => ({ ...prev, id: localId }));
+          setAutoSaveState('local');
+
+          if (explicitToast) {
+            const msg =
+              err instanceof Error
+                ? err.message
+                : 'Enregistrement local effectué.';
+            showToast(msg, 'error');
+          }
+        } finally {
+          invoiceSaveInFlightRef.current = false;
+          invoiceSavePromiseRef.current = null;
+          if (explicitToast) setIsSaving(false);
+
+          if (invoicePendingResaveRef.current) {
+            invoicePendingResaveRef.current = false;
+            void persistInvoiceNow(false, keepalive);
+          }
         }
-      } finally {
-        invoiceSaveInFlightRef.current = false;
-        if (explicitToast) setIsSaving(false);
+        return didSave;
+      })();
 
-        if (invoicePendingResaveRef.current) {
-          invoicePendingResaveRef.current = false;
-          void persistInvoiceNow(false, keepalive);
-        }
-      }
+      invoiceSavePromiseRef.current = runPromise;
+      return runPromise;
     },
     [user, getFreshToken, showToast]
   );
 
-  const scheduleInvoiceAutoSave = useCallback(() => {
+  const markInvoiceDirty = useCallback(() => {
     invoiceDirtyRef.current = true;
     setAutoSaveState('pending');
-    if (invoiceTimerRef.current) {
-      clearTimeout(invoiceTimerRef.current);
-    }
-    invoiceTimerRef.current = setTimeout(() => {
-      invoiceTimerRef.current = null;
-      void persistInvoiceNow(false);
-    }, AUTO_SAVE_DELAY_MS);
-  }, [persistInvoiceNow]);
+  }, []);
 
   const persistCompanyNow = useCallback(
     async (explicitToast = false, keepalive = false): Promise<boolean> => {
@@ -411,7 +418,9 @@ function BillingAppShell() {
         setSchemaMissing(false);
 
         let remoteCompany = rawRemoteCompany;
-        let remoteInvoices = normalizeInvoiceList(rawRemoteInvoices);
+        let remoteInvoices = deduplicateInvoicesByNumber(
+          normalizeInvoiceList(rawRemoteInvoices)
+        );
 
         // Initialiser la base si les paramètres entreprise locaux ont été personnalisés
         if (!remoteCompany && isInitialLoad && !companyDirtyRef.current) {
@@ -438,11 +447,13 @@ function BillingAppShell() {
           if (offlineInvoices.length > 0) {
             let uploadedAny = false;
             for (const localInv of offlineInvoices) {
+              const localNumKey = normalizeInvoiceNumber(localInv.number);
               const alreadyOnServer = remoteInvoices.some(
                 (r) =>
-                  r.number === localInv.number &&
-                  r.date === localInv.date &&
-                  r.clientName === localInv.clientName
+                  normalizeInvoiceNumber(r.number) === localNumKey ||
+                  (r.number === localInv.number &&
+                    r.date === localInv.date &&
+                    r.clientName === localInv.clientName)
               );
               if (!alreadyOnServer) {
                 try {
@@ -454,8 +465,8 @@ function BillingAppShell() {
               }
             }
             if (uploadedAny) {
-              remoteInvoices = normalizeInvoiceList(
-                await fetchInvoicesApi(token)
+              remoteInvoices = deduplicateInvoicesByNumber(
+                normalizeInvoiceList(await fetchInvoicesApi(token))
               );
             }
           }
@@ -537,10 +548,7 @@ function BillingAppShell() {
       void loadSharedData(false);
     }, SHARED_REFRESH_INTERVAL_MS);
 
-    const flushPendingSavesOnHide = () => {
-      if (invoiceDirtyRef.current && !invoiceSaveInFlightRef.current) {
-        void persistInvoiceNow(false, true);
-      }
+    const flushPendingCompanyOnHide = () => {
       if (companyDirtyRef.current && !companySaveInFlightRef.current) {
         void persistCompanyNow(false, true);
       }
@@ -548,7 +556,7 @@ function BillingAppShell() {
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        flushPendingSavesOnHide();
+        flushPendingCompanyOnHide();
         return;
       }
       void loadSharedData(false);
@@ -559,14 +567,14 @@ function BillingAppShell() {
     };
 
     const handleOnline = () => {
-      flushPendingSavesOnHide();
+      flushPendingCompanyOnHide();
       void loadSharedData(false);
     };
 
     window.addEventListener('focus', handleForegroundSync);
     window.addEventListener('pageshow', handleForegroundSync);
-    window.addEventListener('pagehide', flushPendingSavesOnHide);
-    window.addEventListener('beforeunload', flushPendingSavesOnHide);
+    window.addEventListener('pagehide', flushPendingCompanyOnHide);
+    window.addEventListener('beforeunload', flushPendingCompanyOnHide);
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -574,17 +582,16 @@ function BillingAppShell() {
       clearInterval(intervalId);
       window.removeEventListener('focus', handleForegroundSync);
       window.removeEventListener('pageshow', handleForegroundSync);
-      window.removeEventListener('pagehide', flushPendingSavesOnHide);
-      window.removeEventListener('beforeunload', flushPendingSavesOnHide);
+      window.removeEventListener('pagehide', flushPendingCompanyOnHide);
+      window.removeEventListener('beforeunload', flushPendingCompanyOnHide);
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [loadSharedData, persistInvoiceNow, persistCompanyNow]);
+  }, [loadSharedData, persistCompanyNow]);
 
   // Nettoyage des timers au démontage
   useEffect(() => {
     return () => {
-      if (invoiceTimerRef.current) clearTimeout(invoiceTimerRef.current);
       if (companyTimerRef.current) clearTimeout(companyTimerRef.current);
     };
   }, []);
@@ -601,9 +608,9 @@ function BillingAppShell() {
         currentInvoiceRef.current = next;
         return next;
       });
-      scheduleInvoiceAutoSave();
+      markInvoiceDirty();
     },
-    [scheduleInvoiceAutoSave]
+    [markInvoiceDirty]
   );
 
   const handleAddItem = useCallback(() => {
@@ -616,8 +623,8 @@ function BillingAppShell() {
       currentInvoiceRef.current = next;
       return next;
     });
-    scheduleInvoiceAutoSave();
-  }, [scheduleInvoiceAutoSave]);
+    markInvoiceDirty();
+  }, [markInvoiceDirty]);
 
   const handleRemoveItem = useCallback(
     (index: number) => {
@@ -633,9 +640,9 @@ function BillingAppShell() {
         currentInvoiceRef.current = next;
         return next;
       });
-      scheduleInvoiceAutoSave();
+      markInvoiceDirty();
     },
-    [scheduleInvoiceAutoSave]
+    [markInvoiceDirty]
   );
 
   const handleUpdateItem = useCallback(
@@ -655,9 +662,9 @@ function BillingAppShell() {
         currentInvoiceRef.current = next;
         return next;
       });
-      scheduleInvoiceAutoSave();
+      markInvoiceDirty();
     },
-    [scheduleInvoiceAutoSave]
+    [markInvoiceDirty]
   );
 
   const handleSelectSavedClient = useCallback(
@@ -675,17 +682,13 @@ function BillingAppShell() {
         currentInvoiceRef.current = next;
         return next;
       });
-      scheduleInvoiceAutoSave();
+      markInvoiceDirty();
       showToast(`Coordonnées de "${client.name}" chargées.`);
     },
-    [savedClients, scheduleInvoiceAutoSave, showToast]
+    [savedClients, markInvoiceDirty, showToast]
   );
 
   const handleNewInvoice = useCallback(() => {
-    if (invoiceTimerRef.current) {
-      clearTimeout(invoiceTimerRef.current);
-      invoiceTimerRef.current = null;
-    }
     invoiceDirtyRef.current = false;
     userStartedNewDraftRef.current = true;
     pinnedInvoiceIdRef.current = null;
@@ -695,26 +698,6 @@ function BillingAppShell() {
     setCurrentInvoice(empty);
     setMobilePane('form');
   }, []);
-
-  const handleDuplicateAsNew = useCallback(() => {
-    userStartedNewDraftRef.current = false;
-    pinnedInvoiceIdRef.current = null;
-    setCurrentInvoice((prev) => {
-      const next = {
-        ...prev,
-        id: null,
-        number: generateNextInvoiceNumber(
-          invoicesRef.current,
-          companyRef.current.invoicePrefix
-        ),
-        date: getTodayISO(),
-      };
-      currentInvoiceRef.current = next;
-      return next;
-    });
-    scheduleInvoiceAutoSave();
-    showToast('Facture dupliquée.');
-  }, [scheduleInvoiceAutoSave, showToast]);
 
   const handleSaveCurrentInvoice = useCallback(async () => {
     await persistInvoiceNow(true);
@@ -790,7 +773,10 @@ function BillingAppShell() {
       try {
         const token = user ? await getFreshToken() : null;
         const created = await importInvoicesApi(imported, token);
-        const nextList = [...created, ...invoicesRef.current];
+        const nextList = deduplicateInvoicesByNumber([
+          ...created,
+          ...invoicesRef.current,
+        ]);
         invoicesRef.current = nextList;
         setInvoices(nextList);
         saveLocalInvoices(nextList);
@@ -800,7 +786,10 @@ function BillingAppShell() {
           ...inv,
           id: `local_${Date.now()}_${idx}`,
         }));
-        const nextList = [...normalized, ...invoicesRef.current];
+        const nextList = deduplicateInvoicesByNumber([
+          ...normalized,
+          ...invoicesRef.current,
+        ]);
         invoicesRef.current = nextList;
         setInvoices(nextList);
         saveLocalInvoices(nextList);
@@ -811,12 +800,19 @@ function BillingAppShell() {
   );
 
   const handlePrint = useCallback(() => {
+    const snap = currentInvoiceRef.current;
+    const needsDbSave =
+      !snap.id || !/^\d+$/.test(snap.id) || invoiceDirtyRef.current;
+    if (needsDbSave) {
+      void persistInvoiceNow(false, true);
+    }
+
     setActiveTab('editor');
     const prevTitle = document.title;
-    const safeClient = currentInvoiceRef.current.clientName.trim()
-      ? ` - ${currentInvoiceRef.current.clientName.trim()}`
+    const safeClient = snap.clientName.trim()
+      ? ` - ${snap.clientName.trim()}`
       : '';
-    document.title = `${currentInvoiceRef.current.number || 'Facture'}${safeClient}`;
+    document.title = `${snap.number || 'Facture'}${safeClient}`;
 
     const restore = () => {
       document.title = prevTitle;
@@ -828,17 +824,27 @@ function BillingAppShell() {
       window.print();
       setTimeout(restore, 1200);
     });
-  }, []);
+  }, [persistInvoiceNow]);
 
   const handleExportPdf = useCallback(async () => {
     setIsExportingPdf(true);
     try {
-      const { exportInvoiceAreaToPdf } = await import('./utils/pdfExport');
-      await exportInvoiceAreaToPdf(
-        printAreaRef.current,
-        currentInvoiceRef.current
+      const snap = currentInvoiceRef.current;
+      const needsDbSave =
+        !snap.id || !/^\d+$/.test(snap.id) || invoiceDirtyRef.current;
+
+      const [didSaveToDb] = await Promise.all([
+        needsDbSave ? persistInvoiceNow(false) : Promise.resolve(false),
+        import('./utils/pdfExport').then(({ exportInvoiceAreaToPdf }) =>
+          exportInvoiceAreaToPdf(printAreaRef.current, snap)
+        ),
+      ]);
+
+      showToast(
+        didSaveToDb
+          ? 'Facture enregistrée et PDF A4 (2 × A5) téléchargé.'
+          : 'PDF A4 paysage (2 × A5) téléchargé.'
       );
-      showToast('PDF A4 paysage (2 × A5) téléchargé.');
     } catch (err) {
       console.error('PDF export failed:', err);
       showToast(
@@ -848,13 +854,9 @@ function BillingAppShell() {
     } finally {
       setIsExportingPdf(false);
     }
-  }, [showToast]);
+  }, [persistInvoiceNow, showToast]);
 
   const handleEditInvoice = useCallback((inv: InvoiceRecord) => {
-    if (invoiceTimerRef.current) {
-      clearTimeout(invoiceTimerRef.current);
-      invoiceTimerRef.current = null;
-    }
     invoiceDirtyRef.current = false;
     userStartedNewDraftRef.current = false;
     const latestId = invoicesRef.current[0]?.id ?? null;
@@ -946,27 +948,27 @@ function BillingAppShell() {
     autoSaveState === 'saving'
       ? 'Enregistrement...'
       : autoSaveState === 'pending'
-        ? 'Modification en cours...'
+        ? 'Modifications non enregistrées'
         : autoSaveState === 'saved'
-          ? 'Enregistré automatiquement'
+          ? 'Enregistré dans la base'
           : autoSaveState === 'local'
             ? 'Sauvegarde locale'
             : isSyncing
               ? 'Synchronisation...'
-              : 'Base partagée · Enregistrement automatique';
+              : 'Base partagée · Enregistrement via Imprimer / PDF';
 
   const autoSaveMobileText =
     autoSaveState === 'saving'
       ? 'Enregistrement...'
       : autoSaveState === 'pending'
-        ? 'Modification...'
+        ? 'Non enregistré'
         : autoSaveState === 'saved'
           ? 'Enregistré'
           : autoSaveState === 'local'
             ? 'Mode local'
             : isSyncing
               ? 'Synchronisation...'
-              : 'Synchronisé · Auto';
+              : 'Base partagée';
 
   return (
     <div className="min-h-screen flex flex-col bg-zinc-100 text-zinc-900">
@@ -1188,7 +1190,6 @@ function BillingAppShell() {
             invoice={currentInvoice}
             company={company}
             savedClients={savedClients}
-            isEditingExisting={Boolean(currentInvoice.id)}
             isExportingPdf={isExportingPdf}
             mobilePane={mobilePane}
             onChangeMobilePane={setMobilePane}
@@ -1199,7 +1200,6 @@ function BillingAppShell() {
             onUpdateItem={handleUpdateItem}
             onSelectSavedClient={handleSelectSavedClient}
             onNewInvoice={handleNewInvoice}
-            onDuplicateAsNew={handleDuplicateAsNew}
             onOpenCompanySettings={() => setActiveTab('company')}
             onPrint={handlePrint}
             onExportPdf={handleExportPdf}

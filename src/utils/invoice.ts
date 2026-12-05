@@ -162,3 +162,45 @@ export function validateInvoiceForSave(inv: InvoiceRecord): string | null {
   }
   return null;
 }
+
+export function normalizeInvoiceNumber(value: string | null | undefined): string {
+  return (value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function findInvoiceByNumber<
+  T extends Pick<InvoiceRecord, 'id' | 'number'>,
+>(
+  invoices: T[],
+  invoiceNumber: string,
+  excludeId?: string | null
+): T | undefined {
+  const target = normalizeInvoiceNumber(invoiceNumber);
+  if (!target || !Array.isArray(invoices)) return undefined;
+  return invoices.find((inv) => {
+    if (excludeId && inv.id === excludeId) return false;
+    return normalizeInvoiceNumber(inv.number) === target;
+  });
+}
+
+export function deduplicateInvoicesByNumber<
+  T extends Pick<InvoiceRecord, 'id' | 'number'>,
+>(invoices: T[]): T[] {
+  if (!Array.isArray(invoices)) return [];
+  const seenIds = new Set<string>();
+  const seenNumbers = new Set<string>();
+  const result: T[] = [];
+
+  for (const inv of invoices) {
+    const idKey = inv.id ? String(inv.id) : '';
+    const numKey = normalizeInvoiceNumber(inv.number);
+
+    if (idKey && seenIds.has(idKey)) continue;
+    if (numKey && seenNumbers.has(numKey)) continue;
+
+    if (idKey) seenIds.add(idKey);
+    if (numKey) seenNumbers.add(numKey);
+    result.push(inv);
+  }
+
+  return result;
+}

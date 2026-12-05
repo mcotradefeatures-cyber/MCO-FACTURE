@@ -8,6 +8,9 @@ import {
   formatMoney,
   generateNextInvoiceNumber,
   validateInvoiceForSave,
+  normalizeInvoiceNumber,
+  findInvoiceByNumber,
+  deduplicateInvoicesByNumber,
 } from './invoice';
 import { InvoiceRecord } from '../types/invoice';
 
@@ -138,4 +141,24 @@ test('validateInvoiceForSave rejects empty invoice number', () => {
     notes: '',
   });
   assert.ok(err !== null);
+});
+
+test('deduplicateInvoicesByNumber and findInvoiceByNumber prevent duplicate invoice numbers', () => {
+  assert.equal(normalizeInvoiceNumber('  fac-2026-003  '), 'fac-2026-003');
+
+  const records = [
+    { id: '5', number: 'FAC-2026-003' },
+    { id: '4', number: ' fac-2026-003 ' },
+    { id: '3', number: 'FAC-2026-002' },
+    { id: '3', number: 'FAC-2026-002' },
+  ];
+
+  const deduped = deduplicateInvoicesByNumber(records);
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0].id, '5');
+  assert.equal(deduped[1].id, '3');
+
+  const found = findInvoiceByNumber(deduped, 'fac-2026-003');
+  assert.equal(found?.id, '5');
+  assert.equal(findInvoiceByNumber(deduped, 'fac-2026-003', '5'), undefined);
 });
