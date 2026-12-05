@@ -162,3 +162,26 @@ test('normalizeCompanySettings applies defaults for missing fields', () => {
   assert.equal(normalized.nif, '123');
   assert.equal(normalized.invoicePrefix, DEFAULT_COMPANY_SETTINGS.invoicePrefix);
 });
+
+test('resolveSyncedCurrentInvoice preserves new empty draft created right after saving or downloading', () => {
+  const justSaved = sampleInvoice({ id: '10', number: 'FAC-2026-004' });
+  const freshDraft = sampleInvoice({
+    id: null,
+    number: 'FAC-2026-005',
+    clientName: '',
+  });
+
+  const resolved = resolveSyncedCurrentInvoice({
+    prev: freshDraft,
+    remoteInvoices: [justSaved],
+    effectiveCompany: DEFAULT_COMPANY_SETTINGS,
+    isInitialLoad: false,
+    invoiceDirty: false,
+    userStartedNewDraft: true,
+    pinnedInvoiceId: null,
+  });
+
+  assert.equal(resolved.id, null);
+  assert.equal(resolved.number, 'FAC-2026-005');
+  assert.equal(resolved.clientName, '');
+});

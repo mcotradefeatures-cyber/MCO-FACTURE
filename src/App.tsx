@@ -118,7 +118,7 @@ function BillingAppShell() {
 
   const invoiceDirtyRef = useRef(false);
   const invoiceSaveInFlightRef = useRef(false);
-  const invoiceSavePromiseRef = useRef<Promise<boolean> | null>(null);
+  const invoiceSavePromiseRef = useRef<Promise<'saved' | 'local' | 'blocked'> | null>(null);
   const invoicePendingResaveRef = useRef(false);
   const userStartedNewDraftRef = useRef(false);
   const pinnedInvoiceIdRef = useRef<string | null>(null);
@@ -143,12 +143,15 @@ function BillingAppShell() {
   );
 
   const persistInvoiceNow = useCallback(
-    async (explicitToast = false, keepalive = false): Promise<boolean> => {
+    async (
+      explicitToast = false,
+      keepalive = false
+    ): Promise<'saved' | 'local' | 'blocked'> => {
       const snapshot = currentInvoiceRef.current;
       const validationErr = validateInvoiceForSave(snapshot);
       if (validationErr) {
         if (explicitToast) showToast(validationErr, 'error');
-        return false;
+        return 'blocked';
       }
 
       if (invoiceSaveInFlightRef.current && invoiceSavePromiseRef.current) {
@@ -160,8 +163,8 @@ function BillingAppShell() {
       setAutoSaveState('saving');
       if (explicitToast) setIsSaving(true);
 
-      const runPromise = (async (): Promise<boolean> => {
-        let didSave = false;
+      const runPromise = (async (): Promise<'saved' | 'local' | 'blocked'> => {
+        let outcome: 'saved' | 'local' | 'blocked' = 'local';
         try {
           const token = user ? await getFreshToken() : null;
           const baseList = Array.isArray(invoicesRef.current)
@@ -220,13 +223,13 @@ function BillingAppShell() {
           schemaMissingRef.current = false;
           setSchemaMissing(false);
           setAutoSaveState('saved');
-          didSave = true;
+          outcome = 'saved';
 
           if (explicitToast) {
             showToast(
               targetDbId
-                ? `Facture ${savedRecord.number} mise à jour.`
-                : `Facture ${savedRecord.number} enregistrée.`
+                ? `Facture ${savedRecord.number} mise à jour · Nouvelle facture prête.`
+                : `Facture ${savedRecord.number} enregistrée · Nouvelle facture prête.`
             );
           }
         } catch (err) {
@@ -238,7 +241,7 @@ function BillingAppShell() {
           if (err instanceof ApiHttpError && err.status === 409) {
             setAutoSaveState('pending');
             showToast(err.message, 'error');
-            return false;
+            return 'blocked';
           }
 
           // Sauvegarde locale de secours si la base est momentanément inaccessible
@@ -270,6 +273,7 @@ function BillingAppShell() {
           };
           setCurrentInvoice((prev) => ({ ...prev, id: localId }));
           setAutoSaveState('local');
+          outcome = 'local';
 
           if (explicitToast) {
             const msg =
@@ -288,7 +292,7 @@ function BillingAppShell() {
             void persistInvoiceNow(false, keepalive);
           }
         }
-        return didSave;
+        return outcome;
       })();
 
       invoiceSavePromiseRef.current = runPromise;
@@ -700,8 +704,11 @@ function BillingAppShell() {
   }, []);
 
   const handleSaveCurrentInvoice = useCallback(async () => {
-    await persistInvoiceNow(true);
-  }, [persistInvoiceNow]);
+    const outcome = await persistInvoiceNow(true);
+    if (outcome !== 'blocked') {
+      handleNewInvoice();
+    }
+  }, [persistInvoiceNow, handleNewInvoice]);
 
   const handleUpdateCompanyField = useCallback(
     <K extends keyof CompanySettings>(field: K, value: CompanySettings[K]) => {
@@ -803,9 +810,9 @@ function BillingAppShell() {
     const snap = currentInvoiceRef.current;
     const needsDbSave =
       !snap.id || !/^\d+$/.test(snap.id) || invoiceDirtyRef.current;
-    if (needsDbSave) {
-      void persistInvoiceNow(false, true);
-    }
+    const savePromise = needsDbSave
+      ? persistInvoiceNow(false, true)
+      : Promise.resolve<'saved' | 'local' | 'blocked'>('saved');
 
     setActiveTab('editor');
     const prevTitle = document.title;
@@ -814,17 +821,25 @@ function BillingAppShell() {
       : '';
     document.title = `${snap.number || 'Facture'}${safeClient}`;
 
-    const restore = () => {
+    const restoreTitle = () => {
       document.title = prevTitle;
-      window.removeEventListener('afterprint', restore);
     };
-    window.addEventListener('afterprint', restore);
+    const handleAfterPrint = () => {
+      restoreTitle();
+      window.removeEventListener('afterprint', handleAfterPrint);
+      void savePromise.then((outcome) => {
+        if (outcome !== 'blocked') {
+          handleNewInvoice();
+        }
+      });
+    };
+    window.addEventListener('afterprint', handleAfterPrint);
 
     requestAnimationFrame(() => {
       window.print();
-      setTimeout(restore, 1200);
+      setTimeout(restoreTitle, 1200);
     });
-  }, [persistInvoiceNow]);
+  }, [persistInvoiceNow, handleNewInvoice]);
 
   const handleExportPdf = useCallback(async () => {
     setIsExportingPdf(true);
@@ -833,18 +848,23 @@ function BillingAppShell() {
       const needsDbSave =
         !snap.id || !/^\d+$/.test(snap.id) || invoiceDirtyRef.current;
 
-      const [didSaveToDb] = await Promise.all([
-        needsDbSave ? persistInvoiceNow(false) : Promise.resolve(false),
+      const [saveOutcome] = await Promise.all([
+        needsDbSave
+          ? persistInvoiceNow(false)
+          : Promise.resolve<'saved' | 'local' | 'blocked' | 'skipped'>('skipped'),
         import('./utils/pdfExport').then(({ exportInvoiceAreaToPdf }) =>
           exportInvoiceAreaToPdf(printAreaRef.current, snap)
         ),
       ]);
 
-      showToast(
-        didSaveToDb
-          ? 'Facture enregistrée et PDF A4 (2 × A5) téléchargé.'
-          : 'PDF A4 paysage (2 × A5) téléchargé.'
-      );
+      if (saveOutcome !== 'blocked') {
+        handleNewInvoice();
+        showToast(
+          saveOutcome === 'saved'
+            ? 'Facture enregistrée et PDF A4 (2 × A5) téléchargé · Nouvelle facture prête.'
+            : 'PDF A4 paysage (2 × A5) téléchargé · Nouvelle facture prête.'
+        );
+      }
     } catch (err) {
       console.error('PDF export failed:', err);
       showToast(
@@ -854,7 +874,7 @@ function BillingAppShell() {
     } finally {
       setIsExportingPdf(false);
     }
-  }, [persistInvoiceNow, showToast]);
+  }, [persistInvoiceNow, handleNewInvoice, showToast]);
 
   const handleEditInvoice = useCallback((inv: InvoiceRecord) => {
     invoiceDirtyRef.current = false;

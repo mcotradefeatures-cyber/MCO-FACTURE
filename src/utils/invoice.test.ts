@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildCsvContent,
   calculateTotals,
+  createEmptyInvoice,
   extractSavedClients,
   formatDateFR,
   formatMoney,
@@ -161,4 +162,16 @@ test('deduplicateInvoicesByNumber and findInvoiceByNumber prevent duplicate invo
   const found = findInvoiceByNumber(deduped, 'fac-2026-003');
   assert.equal(found?.id, '5');
   assert.equal(findInvoiceByNumber(deduped, 'fac-2026-003', '5'), undefined);
+});
+
+test('createEmptyInvoice prepares next sequential draft after saving an invoice', () => {
+  const year = new Date().getFullYear();
+  const next = createEmptyInvoice(
+    [{ number: `FAC-${year}-004` }, { number: `FAC-${year}-003` }],
+    { invoicePrefix: 'FAC', defaultCurrency: 'Ar', defaultTax: 0 }
+  );
+  assert.equal(next.id, null);
+  assert.equal(next.number, `FAC-${year}-005`);
+  assert.equal(next.clientName, '');
+  assert.equal(next.items.length, 1);
 });
