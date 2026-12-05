@@ -17,6 +17,17 @@ interface ApiRequestOptions extends RequestInit {
   keepalive?: boolean;
 }
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function apiFetch<T>(
   url: string,
   token?: string | null,
@@ -52,7 +63,10 @@ async function apiFetch<T>(
       }
     } catch {
       if (!response.ok) {
-        throw new Error(`Erreur serveur (${response.status})`);
+        throw new ApiHttpError(
+          `Erreur serveur (${response.status})`,
+          response.status
+        );
       }
       throw new Error('Réponse serveur invalide.');
     }
@@ -61,7 +75,13 @@ async function apiFetch<T>(
   if (!response.ok) {
     const serverError =
       data && typeof data.error === 'string' ? data.error : '';
-    throw new Error(serverError || `Erreur serveur (${response.status})`);
+    const serverCode =
+      data && typeof data.code === 'string' ? data.code : undefined;
+    throw new ApiHttpError(
+      serverError || `Erreur serveur (${response.status})`,
+      response.status,
+      serverCode
+    );
   }
 
   if (!data) {

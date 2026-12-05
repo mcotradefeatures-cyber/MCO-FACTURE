@@ -10,10 +10,12 @@ import React, {
 import {
   Building2,
   Check,
+  Copy,
   Database,
   FileEdit,
   LogIn,
   LogOut,
+  RefreshCw,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { InvoiceEditor } from './components/InvoiceEditor';
@@ -30,6 +32,7 @@ import {
   validateInvoiceForSave,
 } from './utils/invoice';
 import {
+  ApiHttpError,
   createInvoiceApi,
   deleteInvoiceApi,
   fetchCompanySettingsApi,
@@ -47,6 +50,7 @@ import {
   normalizeInvoiceList,
   resolveSyncedCurrentInvoice,
 } from './utils/sync';
+import supabaseSchemaSql from '../supabase/schema.sql?raw';
 
 const DatabaseView = lazy(() =>
   import('./components/DatabaseView').then((m) => ({ default: m.DatabaseView }))
@@ -94,6 +98,8 @@ function BillingAppShell() {
   const [isSaving, setIsSaving] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [schemaMissing, setSchemaMissing] = useState(false);
+  const [showSchemaSql, setShowSchemaSql] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const printAreaRef = useRef<HTMLDivElement | null>(null);
@@ -115,6 +121,7 @@ function BillingAppShell() {
   const userStartedNewDraftRef = useRef(false);
   const pinnedInvoiceIdRef = useRef<string | null>(null);
   const syncFailureCountRef = useRef(0);
+  const schemaMissingRef = useRef(false);
 
   const companyDirtyRef = useRef(false);
   const companyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -211,6 +218,8 @@ function BillingAppShell() {
           invoiceDirtyRef.current = false;
         }
         syncFailureCountRef.current = 0;
+        schemaMissingRef.current = false;
+        setSchemaMissing(false);
         setAutoSaveState('saved');
         if (explicitToast) {
           showToast(
@@ -220,6 +229,10 @@ function BillingAppShell() {
           );
         }
       } catch (err) {
+        if (err instanceof ApiHttpError && err.code === 'SCHEMA_MISSING') {
+          schemaMissingRef.current = true;
+          setSchemaMissing(true);
+        }
         // Fallback local save if server/database is temporarily unreachable
         const nowIso = new Date().toISOString();
         const localId =
@@ -322,12 +335,18 @@ function BillingAppShell() {
             setCompany(merged);
           }
           syncFailureCountRef.current = 0;
+          schemaMissingRef.current = false;
+          setSchemaMissing(false);
           setAutoSaveState('saved');
           didSave = true;
           if (explicitToast) {
             showToast('Informations entreprise enregistrées.');
           }
         } catch (err) {
+          if (err instanceof ApiHttpError && err.code === 'SCHEMA_MISSING') {
+            schemaMissingRef.current = true;
+            setSchemaMissing(true);
+          }
           setAutoSaveState('local');
           if (explicitToast) {
             const msg =
@@ -371,7 +390,8 @@ function BillingAppShell() {
     async (isInitialLoad = false) => {
       if (
         !isInitialLoad &&
-        (invoiceDirtyRef.current ||
+        (schemaMissingRef.current ||
+          invoiceDirtyRef.current ||
           invoiceSaveInFlightRef.current ||
           companyDirtyRef.current ||
           companySaveInFlightRef.current)
@@ -386,6 +406,9 @@ function BillingAppShell() {
           fetchCompanySettingsApi(token),
           fetchInvoicesApi(token),
         ]);
+
+        schemaMissingRef.current = false;
+        setSchemaMissing(false);
 
         let remoteCompany = rawRemoteCompany;
         let remoteInvoices = normalizeInvoiceList(rawRemoteInvoices);
@@ -488,7 +511,11 @@ function BillingAppShell() {
 
         syncFailureCountRef.current = 0;
         setAutoSaveState((prev) => (prev === 'local' ? 'saved' : prev));
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiHttpError && err.code === 'SCHEMA_MISSING') {
+          schemaMissingRef.current = true;
+          setSchemaMissing(true);
+        }
         syncFailureCountRef.current += 1;
         if (isInitialLoad || syncFailureCountRef.current >= 2) {
           setAutoSaveState((prev) =>
@@ -1072,6 +1099,90 @@ function BillingAppShell() {
 
       {/* Contenu principal */}
       <main className="print-reset flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-4 pb-24 md:pb-8">
+        {schemaMissing && (
+          <div className="no-print mb-4 bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-amber-950 space-y-1">
+                <p className="font-semibold">
+                  Finalisation Supabase : créez les 4 tables dans votre projet Supabase
+                </p>
+                <p className="text-amber-800">
+                  1. Copiez le script SQL · 2. Collez-le et exécutez-le dans Supabase (SQL Editor) · 3. Cliquez sur Vérifier la connexion.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    let copied = false;
+                    try {
+                      if (navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(supabaseSchemaSql);
+                        copied = true;
+                      }
+                    } catch {
+                      copied = false;
+                    }
+                    if (!copied) {
+                      try {
+                        const ta = document.createElement('textarea');
+                        ta.value = supabaseSchemaSql;
+                        ta.setAttribute('readonly', '');
+                        ta.style.position = 'fixed';
+                        ta.style.opacity = '0';
+                        document.body.appendChild(ta);
+                        ta.select();
+                        copied = document.execCommand('copy');
+                        document.body.removeChild(ta);
+                      } catch {
+                        copied = false;
+                      }
+                    }
+                    if (copied) {
+                      showToast('Script SQL copié dans le presse-papiers.');
+                    } else {
+                      setShowSchemaSql(true);
+                      showToast(
+                        'Sélectionnez et copiez le script SQL affiché ci-dessous.',
+                        'error'
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copier le script SQL</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSchemaSql((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 text-xs font-medium transition-colors whitespace-nowrap"
+                >
+                  <span>{showSchemaSql ? 'Masquer le SQL' : 'Afficher le SQL'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadSharedData(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 text-xs font-medium transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Vérifier la connexion</span>
+                </button>
+              </div>
+            </div>
+            {showSchemaSql && (
+              <textarea
+                readOnly
+                aria-label="Script SQL Supabase"
+                value={supabaseSchemaSql}
+                onFocus={(e) => e.currentTarget.select()}
+                rows={8}
+                className="w-full p-3 rounded-lg border border-amber-300 bg-white font-mono text-[11px] leading-relaxed text-zinc-900 focus:outline-none focus:border-zinc-900"
+              />
+            )}
+          </div>
+        )}
+
         {activeTab === 'editor' && (
           <InvoiceEditor
             invoice={currentInvoice}

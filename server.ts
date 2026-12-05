@@ -4,6 +4,11 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
+  DatabaseConfigError,
+  DatabaseSchemaError,
+  isSupabaseConfigured,
+} from './src/db/index.ts';
+import {
   type CompanySettingsPayload,
   createSharedInvoice,
   deleteSharedInvoice,
@@ -145,7 +150,11 @@ async function startServer() {
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      database: 'supabase',
+      configured: isSupabaseConfigured(),
+    });
   });
 
   app.get('/api/me', requireAuth, (req: AuthRequest, res: Response) => {
@@ -156,13 +165,33 @@ async function startServer() {
     });
   });
 
+  function sendDbError(res: Response, label: string, error: unknown, fallback: string) {
+    if (error instanceof DatabaseConfigError) {
+      return res
+        .status(error.statusCode)
+        .json({ error: error.message, code: 'DB_NOT_CONFIGURED' });
+    }
+    if (error instanceof DatabaseSchemaError) {
+      return res
+        .status(error.statusCode)
+        .json({ error: error.message, code: error.code });
+    }
+    console.error(`${label} failed:`, error);
+    const message = error instanceof Error ? error.message : fallback;
+    return res.status(500).json({ error: message });
+  }
+
   app.get('/api/company', optionalAuth, async (_req: AuthRequest, res: Response) => {
     try {
       const settings = await getSharedCompanySettings();
       res.json({ settings });
     } catch (error) {
-      console.error('GET /api/company failed:', error);
-      res.status(500).json({ error: 'Erreur lors du chargement des paramètres.' });
+      return sendDbError(
+        res,
+        'GET /api/company',
+        error,
+        'Erreur lors du chargement des paramètres.'
+      );
     }
   });
 
@@ -182,12 +211,12 @@ async function startServer() {
       const saved = await upsertSharedCompanySettings(payload);
       res.json({ settings: saved });
     } catch (error) {
-      console.error('PUT /api/company failed:', error);
-      const message =
-        error instanceof Error
-          ? error.message
-          : 'Impossible de sauvegarder les paramètres entreprise.';
-      res.status(500).json({ error: message });
+      return sendDbError(
+        res,
+        'PUT /api/company',
+        error,
+        'Impossible de sauvegarder les paramètres entreprise.'
+      );
     }
   });
 
@@ -196,40 +225,70 @@ async function startServer() {
       const list = await listAllSharedInvoices();
       res.json({ invoices: list });
     } catch (error) {
-      console.error('GET /api/invoices failed:', error);
-      res.status(500).json({ error: 'Erreur lors du chargement des factures.' });
+      return sendDbError(
+        res,
+        'GET /api/invoices',
+        error,
+        'Erreur lors du chargement des factures.'
+      );
     }
   });
 
   app.post('/api/invoices', optionalAuth, async (req: AuthRequest, res: Response) => {
+    let payload: InvoicePayload;
     try {
-      const payload = sanitizeInvoicePayload(
+      payload = sanitizeInvoicePayload(
         (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
       );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Données invalides.';
+      return res.status(400).json({ error: message });
+    }
+
+    try {
       const created = await createSharedInvoice(req.dbUserId, payload);
       res.status(201).json({ invoice: created });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Erreur lors de la création.';
-      res.status(400).json({ error: message });
+      return sendDbError(
+        res,
+        'POST /api/invoices',
+        error,
+        'Erreur lors de la création.'
+      );
     }
   });
 
   app.post('/api/invoices/import', optionalAuth, async (req: AuthRequest, res: Response) => {
+    let payloads: InvoicePayload[] = [];
     try {
       const rawList = Array.isArray(req.body?.invoices) ? req.body.invoices : [];
+      payloads = rawList
+        .slice(0, 200)
+        .filter((item: unknown) => Boolean(item && typeof item === 'object'))
+        .map((item: unknown) =>
+          sanitizeInvoicePayload(item as Record<string, unknown>)
+        );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Erreur lors de l’importation.';
+      return res.status(400).json({ error: message });
+    }
+
+    try {
       const createdInvoices = [];
-      for (const item of rawList.slice(0, 200)) {
-        if (!item || typeof item !== 'object') continue;
-        const payload = sanitizeInvoicePayload(item as Record<string, unknown>);
+      for (const payload of payloads) {
         const created = await createSharedInvoice(req.dbUserId, payload);
         createdInvoices.push(created);
       }
       res.status(201).json({ importedCount: createdInvoices.length, invoices: createdInvoices });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Erreur lors de l’importation.';
-      res.status(400).json({ error: message });
+      return sendDbError(
+        res,
+        'POST /api/invoices/import',
+        error,
+        'Erreur lors de l’importation.'
+      );
     }
   });
 
@@ -239,19 +298,30 @@ async function startServer() {
       return res.status(400).json({ error: 'Identifiant de facture invalide.' });
     }
 
+    let payload: InvoicePayload;
     try {
-      const payload = sanitizeInvoicePayload(
+      payload = sanitizeInvoicePayload(
         (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
       );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Données invalides.';
+      return res.status(400).json({ error: message });
+    }
+
+    try {
       const updated = await updateSharedInvoice(invoiceId, payload);
       if (!updated) {
         return res.status(404).json({ error: 'Facture introuvable.' });
       }
       res.json({ invoice: updated });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Erreur lors de la mise à jour.';
-      res.status(400).json({ error: message });
+      return sendDbError(
+        res,
+        'PUT /api/invoices/:id',
+        error,
+        'Erreur lors de la mise à jour.'
+      );
     }
   });
 
@@ -268,8 +338,12 @@ async function startServer() {
       }
       res.json({ deleted: true });
     } catch (error) {
-      console.error('DELETE /api/invoices/:id failed:', error);
-      res.status(500).json({ error: 'Erreur lors de la suppression.' });
+      return sendDbError(
+        res,
+        'DELETE /api/invoices/:id',
+        error,
+        'Erreur lors de la suppression.'
+      );
     }
   });
 
