@@ -188,11 +188,11 @@ function A5HalfCopy({
           </div>
 
           <div className="w-[50%] flex flex-col items-end">
-            <div className="pb-4 pr-1 min-h-[60px] w-full flex items-center justify-end overflow-visible">
-              <div className="relative inline-flex items-center justify-center">
+            <div className="pb-2 pr-1 w-full flex items-center justify-end overflow-visible">
+              <div className="flex flex-col items-center">
                 {invoice.status !== 'Brouillon' && (
                   <div
-                    className={`invoice-stamp py-1.5 px-3 ${
+                    className={`invoice-stamp relative z-10 py-1.5 px-3 ${
                       invoice.status === 'Payée'
                         ? 'invoice-stamp-paid'
                         : 'invoice-stamp-pending'
@@ -216,9 +216,11 @@ function A5HalfCopy({
                   src="/signature-mco.png"
                   alt="Signature RAKOTONIAINA Marcello"
                   className={
-                    invoice.status !== 'Brouillon'
-                      ? 'pointer-events-none select-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-[42%] h-[15.5mm] max-w-[50mm] w-auto object-contain z-10 opacity-95 -rotate-2'
-                      : 'pointer-events-none select-none h-[14mm] max-w-[50mm] w-auto object-contain opacity-95 -rotate-2'
+                    invoice.status === 'Payée'
+                      ? 'pointer-events-none select-none relative z-20 block w-[39.7mm] h-[16mm] max-w-none -mt-[8.5mm] opacity-95'
+                      : invoice.status === 'En attente'
+                      ? 'pointer-events-none select-none relative z-20 block w-[39.7mm] h-[16mm] max-w-none -mt-[9.5mm] opacity-95'
+                      : 'pointer-events-none select-none relative z-20 block w-[39.7mm] h-[16mm] max-w-none opacity-95'
                   }
                 />
               </div>
